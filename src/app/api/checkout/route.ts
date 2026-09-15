@@ -32,9 +32,14 @@
  * Toutes les écritures passent par service_role (RLS reste stricte pour les
  * accès directs PostgREST), ce endpoint valide le payload lui-même (zod).
  *
- * Limite connue, pas dans le périmètre de ce fix (déjà trackée séparément
- * dans le backlog "multi-devise") : FedaPay reçoit total_cents (centimes
- * EUR) tel quel comme montant XOF — pas de vraie conversion de devise.
+ * Multi-devise réelle (2026-09-15, migration 023) : Stripe facture désormais
+ * dans `body.display_currency` (EUR/USD/XOF choisie par le client), avec
+ * repli automatique en EUR si le compte Stripe refuse cette devise de
+ * présentement. FedaPay reste TOUJOURS en XOF réel (peg fixe EUR/XOF),
+ * indépendamment de la devise affichée — c'est sa seule devise. Le montant
+ * réellement facturé/collecté est tracé dans `orders.charged_currency` /
+ * `charged_amount`, jamais dans `total_cents` (qui reste la base EUR
+ * canonique interne — points fidélité, remises, stats admin).
  */
 
 import { NextResponse } from 'next/server';
@@ -45,8 +50,8 @@ import { DiscountValidationError, incrementDiscountCodeUsage, validateDiscountCo
 import { awardLoyaltyPoints, restoreOrderStock } from '@/lib/loyalty/award-points';
 import { createCheckoutSession } from '@/server/services/payment/stripe.service';
 import { createTransaction } from '@/server/services/payment/fedapay.service';
-import { getBrandSettings } from '@/lib/settings/service';
-import { eurCentsToXof } from '@/lib/money';
+import { getBrandSettings, getUsdRate } from '@/lib/settings/service';
+import { eurCentsToXof, toChargeAmount, type Currency } from '@/lib/money';
 import { checkLimit, getRequestIp, formatResetDuration } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
@@ -77,6 +82,11 @@ const BodySchema = z.object({
   payment_method: z.enum(['stripe', 'fedapay', 'cod']),
   discount_code: z.string().min(1).max(60).optional().nullable(),
   lang: z.enum(['fr', 'en']).default('fr'), // locale du visiteur (migration i18n) — pour les URLs de retour (merci/checkout/compte)
+  // Devise choisie par le client (cookie gh_currency, cf. currency-client.ts).
+  // 'EUR' par défaut pour compat avec un bundle client pas encore redéployé.
+  // JAMAIS fait confiance pour le taux — seul le nom de la devise cible
+  // compte, le taux/peg vient toujours de getUsdRate()/PEG_EUR_XOF côté serveur.
+  display_currency: z.enum(['EUR', 'USD', 'XOF']).default('EUR'),
   // Idempotence (audit fiabilité 2026-09-13, migration 021) : généré une
   // fois par le formulaire de checkout, renvoyé tel quel sur un retry réseau
   // ou un double-clic — place_order renvoie alors la commande déjà créée
@@ -218,6 +228,13 @@ export async function POST(request: Request) {
   const totalCents = subtotalCents + shippingCents - discountCents;
   const fullName = `${body.address.prenom} ${body.address.nom}`.trim();
 
+  // Montant réellement facturé dans la devise choisie par le client (jamais
+  // le taux envoyé par le client — toujours getUsdRate()/PEG_EUR_XOF côté
+  // serveur, mêmes sources que l'affichage panier/fiche produit).
+  const displayCurrency: Currency = body.display_currency;
+  const usdRateInfo = await getUsdRate();
+  const chargeAmount = toChargeAmount(totalCents, displayCurrency, usdRateInfo.rate);
+
   // 6. Complète la commande (adresse/livraison/paiement/total) — aucun de
   //    ces champs n'est sensible au prix, contrairement aux montants gérés
   //    par le RPC. `status` reste 'pending' (posé par place_order) pour
@@ -236,6 +253,11 @@ export async function POST(request: Request) {
       delivery_postal_code: body.address.codePostal,
       delivery_country: body.address.pays,
       payment_method: body.payment_method,
+      // Suppose le succès dans la devise choisie ; corrigé plus bas si le
+      // paiement en ligne bascule (repli Stripe) ou si c'est un moyen
+      // différent (FedaPay est toujours XOF réel, indépendamment de l'affichage).
+      charged_currency: displayCurrency,
+      charged_amount: chargeAmount,
     })
     .eq('id', orderId);
 
@@ -318,17 +340,41 @@ export async function POST(request: Request) {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? '';
 
   if (body.payment_method === 'stripe') {
+    const successUrl = `${appUrl}/${body.lang}/merci?ref=${ref}`;
+    const cancelUrl = `${appUrl}/${body.lang}/checkout`;
     try {
-      const { sessionUrl, paymentIntentId } = await createCheckoutSession({
-        amountCents: totalCents,
-        currency: 'eur',
-        orderId,
-        orderRef: ref,
-        successUrl: `${appUrl}/${body.lang}/merci?ref=${ref}`,
-        cancelUrl: `${appUrl}/${body.lang}/checkout`,
-        customerEmail: body.address.email,
-      });
-      await admin.from('orders').update({ stripe_payment_intent_id: paymentIntentId }).eq('id', orderId);
+      let sessionUrl: string;
+      let paymentIntentId: string;
+      let actualCurrency: Currency = displayCurrency;
+      let actualAmount = chargeAmount;
+      try {
+        ({ sessionUrl, paymentIntentId } = await createCheckoutSession({
+          amountCents: chargeAmount,
+          currency: displayCurrency.toLowerCase(),
+          orderId, orderRef: ref, successUrl, cancelUrl,
+          customerEmail: body.address.email,
+        }));
+      } catch (currencyErr) {
+        // Repli EUR : le compte Stripe de Fresnel peut ne pas accepter
+        // toutes les devises de présentement (ex. XOF) — jamais bloquer le
+        // checkout pour ça, EUR fonctionne toujours (devise de règlement du
+        // compte). Uniquement si la 1re tentative n'était pas déjà en EUR.
+        if (displayCurrency === 'EUR') throw currencyErr;
+        console.warn(`[checkout] Stripe a refusé la devise ${displayCurrency}, repli EUR :`, currencyErr);
+        actualCurrency = 'EUR';
+        actualAmount = totalCents;
+        ({ sessionUrl, paymentIntentId } = await createCheckoutSession({
+          amountCents: totalCents,
+          currency: 'eur',
+          orderId, orderRef: ref, successUrl, cancelUrl,
+          customerEmail: body.address.email,
+        }));
+      }
+      await admin.from('orders').update({
+        stripe_payment_intent_id: paymentIntentId,
+        charged_currency: actualCurrency,
+        charged_amount: actualAmount,
+      }).eq('id', orderId);
       return NextResponse.json({ ok: true, orderId, ref, total_cents: totalCents, redirectUrl: sessionUrl });
     } catch (err) {
       console.error('[checkout] Stripe Checkout Session échouée:', err);
@@ -347,14 +393,22 @@ export async function POST(request: Request) {
     // "amount" en XOF sous-facturait le client d'un facteur ~65 000
     // (25900 centimes d'euro envoyés comme 25900 XOF ≈ 0,40 € au lieu de
     // 259 €). Conversion réelle via le peg fixe EUR/XOF avant l'appel.
+    // FedaPay facture TOUJOURS en XOF réel (sa seule devise, marché mobile
+    // money) — indépendant de la devise affichée choisie par le client,
+    // contrairement à Stripe qui peut présenter EUR/USD/XOF selon `body.display_currency`.
+    const fedaAmountXof = eurCentsToXof(totalCents);
     const { transactionId, token } = await createTransaction({
-      amount: eurCentsToXof(totalCents),
+      amount: fedaAmountXof,
       currency: 'XOF',
       phone: body.address.telephone ?? '',
       description: `${fedaBrand.name} Order #${ref}`,
       metadata: { orderId },
     });
-    await admin.from('orders').update({ fedapay_transaction_id: transactionId }).eq('id', orderId);
+    await admin.from('orders').update({
+      fedapay_transaction_id: transactionId,
+      charged_currency: 'XOF',
+      charged_amount: fedaAmountXof,
+    }).eq('id', orderId);
     return NextResponse.json({
       ok: true,
       orderId,

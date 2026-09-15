@@ -140,6 +140,7 @@ export function CheckoutRiot({ lang, dict }: { lang: Locale; dict: Dictionary })
           idempotency_key: idempotencyKey.current,
           discount_code: discountCode ?? undefined,
           lang,
+          display_currency: currency,
         }),
       });
       const json = await r.json();

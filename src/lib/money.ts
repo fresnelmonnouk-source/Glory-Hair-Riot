@@ -1,10 +1,9 @@
-/* Multi-devise (Phase 3, plan i18n/rebrand) — port du principe Sandy Stylish
-   confirmé par l'exploration de cette session : la conversion de devise est
-   COSMÉTIQUE UNIQUEMENT. Le checkout facture toujours dans la devise réelle
-   du paiement (EUR pour Stripe, XOF pour FedaPay) — FCFA/USD affichés au
-   visiteur ne sont jamais la devise réellement débitée. Ne PAS construire de
-   vrai multi-encaissement : plus gros, et ce n'est même pas ce que fait la
-   référence.
+/* Multi-devise (Phase 3, plan i18n/rebrand). Depuis le 2026-09-15 (décision
+   Fresnel), le checkout facture réellement dans la devise affichée : Stripe
+   accepte EUR/USD/XOF (repli EUR si le compte ne supporte pas la devise
+   demandée), FedaPay reste toujours XOF (sa seule devise, indépendant de
+   l'affichage). Voir `toChargeAmount()` plus bas et
+   src/app/api/checkout/route.ts.
 
    Toutes les valeurs internes de l'app (wigs.base_price, orders.total_cents,
    etc.) restent en CENTIMES D'EURO — cette fonction ne fait QUE l'affichage.
@@ -36,6 +35,17 @@ export interface UsdRateInfo {
 /** Convertit un montant en centimes d'euro vers le nombre entier de francs CFA (XOF n'a pas de sous-unité). */
 export function eurCentsToXof(amountEurCents: number): number {
   return Math.round((amountEurCents / 100) * PEG_EUR_XOF);
+}
+
+/** Convertit un montant en centimes d'euro vers l'unité mineure de la devise
+    cible (centimes pour EUR/USD, francs entiers pour XOF) — même calcul que
+    formatMoney(), pour que le montant réellement facturé corresponde
+    exactement à ce qui a été affiché (décision Fresnel 2026-09-15 : ne plus
+    facturer en EUR/XOF fixe quelle que soit la devise choisie). */
+export function toChargeAmount(amountEurCents: number, currency: Currency, usdRate: number): number {
+  if (currency === 'EUR') return amountEurCents;
+  if (currency === 'XOF') return eurCentsToXof(amountEurCents);
+  return Math.round(amountEurCents * usdRate); // USD — reste en "centimes" (amountEurCents déjà ×100)
 }
 
 /** Formatte un montant (en centimes d'euro) dans la devise d'affichage demandée. Jamais utilisé pour calculer un montant à débiter réellement. */

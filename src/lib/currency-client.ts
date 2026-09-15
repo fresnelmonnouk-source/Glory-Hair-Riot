@@ -5,10 +5,12 @@ import { trpc } from '@/lib/trpc/client';
 import { formatMoney, type Currency } from '@/lib/money';
 
 /* Sélecteur de devise (Phase 3, multi-devise) — cookie plutôt que segment
-   d'URL (pattern Sandy Stylish), affichage uniquement : le checkout continue
-   de facturer en EUR/XOF réel quelle que soit la devise choisie ici (voir
-   money.ts). Repli 'EUR' tant que le cookie n'existe pas — comportement
-   actuel inchangé pour tout visiteur qui n'a jamais touché au sélecteur.
+   d'URL (pattern Sandy Stylish). Depuis le 2026-09-15, ce choix est aussi
+   transmis au checkout (`display_currency`) qui facture réellement dedans
+   (Stripe EUR/USD/XOF avec repli EUR, FedaPay toujours XOF — voir money.ts
+   et src/app/api/checkout/route.ts). Repli 'EUR' tant que le cookie
+   n'existe pas — comportement actuel inchangé pour tout visiteur qui n'a
+   jamais touché au sélecteur.
 
    useSyncExternalStore plutôt que useState+useEffect (même pattern que
    useDebugEnabled dans TryonFlow.tsx) : le cookie est un état externe au
