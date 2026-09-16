@@ -31,6 +31,7 @@ export default function AdminReglagesPage() {
       <AnalyticsSettingsSection />
       <CurrencySettingsSection />
       <PaymentSettingsSection />
+      <SmtpSettingsSection />
     </div>
   );
 }
@@ -607,6 +608,214 @@ function PaymentSettingsSection() {
         >
           {saveM.isPending ? '…' : saved ? (<><Check size={16} strokeWidth={2.5} /> Enregistré</>) : 'Enregistrer'}
         </button>
+      </form>
+    </section>
+  );
+}
+
+function SmtpSettingsSection() {
+  const utils = trpc.useUtils();
+  const settingsQ = trpc.admin.getSmtpSettings.useQuery(undefined, { staleTime: 10_000 });
+  const saveM = trpc.admin.saveSmtpSettings.useMutation({
+    onSuccess: () => {
+      void utils.admin.getSmtpSettings.invalidate();
+      setPasswordInput('');
+      setTokenInput('');
+      setSaved(true);
+      setApplyResult(null);
+      setTimeout(() => setSaved(false), 2000);
+    },
+  });
+  const applyM = trpc.admin.applySmtpToSupabaseAuth.useMutation({
+    onSuccess: () => setApplyResult({ ok: true, message: 'Appliqué. Supabase Auth utilise désormais ce SMTP.' }),
+    onError: (err) => setApplyResult({ ok: false, message: err.message }),
+  });
+
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('');
+  const [user, setUser] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [senderEmail, setSenderEmail] = useState('');
+  const [senderName, setSenderName] = useState('');
+  const [tokenInput, setTokenInput] = useState('');
+  const [saved, setSaved] = useState(false);
+  const [applyResult, setApplyResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const [prevData, setPrevData] = useState(settingsQ.data);
+  if (settingsQ.data !== prevData) {
+    setPrevData(settingsQ.data);
+    if (settingsQ.data) {
+      setHost(settingsQ.data.smtp_host);
+      setPort(settingsQ.data.smtp_port);
+      setUser(settingsQ.data.smtp_user);
+      setSenderEmail(settingsQ.data.smtp_sender_email);
+      setSenderName(settingsQ.data.smtp_sender_name);
+    }
+  }
+
+  function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    saveM.mutate({
+      smtp_host: host,
+      smtp_port: port,
+      smtp_user: user,
+      smtp_password: passwordInput || undefined,
+      smtp_sender_email: senderEmail,
+      smtp_sender_name: senderName,
+      supabase_access_token: tokenInput || undefined,
+    });
+  }
+
+  return (
+    <section>
+      <p className="eyebrow">SMTP (e-mails d&apos;authentification)</p>
+      <p className="mt-2 max-w-xl text-sm text-muted">
+        Ne concerne PAS les e-mails de commande (déjà envoyés via Resend). Ici : les e-mails que
+        Supabase envoie lui-même (confirmation d&apos;inscription, réinitialisation de mot de
+        passe) — par défaut via son propre service, limité en volume. Renseignez un SMTP (Resend
+        SMTP recommandé, distinct de la clé API Resend) puis cliquez « Appliquer » pour le
+        brancher réellement sur votre projet Supabase.
+      </p>
+
+      <form onSubmit={handleSave} className="mt-4 flex max-w-xl flex-col gap-8 rounded-lg border border-hairline bg-surface p-6">
+        <div className="flex flex-col gap-5">
+          <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-faint">Serveur SMTP</p>
+
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label htmlFor="smtp-host" className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Hôte</label>
+              <input
+                id="smtp-host"
+                type="text"
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="smtp.resend.com"
+                className="w-full rounded-sm border border-input bg-transparent px-4 py-3 text-sm text-ink placeholder:text-faint outline-none focus:border-[color:var(--accent-hi)]"
+              />
+            </div>
+            <div>
+              <label htmlFor="smtp-port" className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Port</label>
+              <input
+                id="smtp-port"
+                type="text"
+                inputMode="numeric"
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+                placeholder="587"
+                className="w-full rounded-sm border border-input bg-transparent px-4 py-3 text-sm text-ink placeholder:text-faint outline-none focus:border-[color:var(--accent-hi)]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="smtp-user" className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Utilisateur</label>
+            <input
+              id="smtp-user"
+              type="text"
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+              placeholder="resend"
+              className="w-full rounded-sm border border-input bg-transparent px-4 py-3 text-sm text-ink placeholder:text-faint outline-none focus:border-[color:var(--accent-hi)]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="smtp-password" className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">
+              Mot de passe {settingsQ.data?.smtp_password_configured && <span className="normal-case text-faint">(déjà configuré : laisser vide pour le conserver)</span>}
+            </label>
+            <input
+              id="smtp-password"
+              type="password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder={settingsQ.data?.smtp_password_configured ? '••••••••••••••••' : 're_...'}
+              autoComplete="off"
+              className="w-full rounded-sm border border-input bg-transparent px-4 py-3 text-sm text-ink placeholder:text-faint outline-none focus:border-[color:var(--accent-hi)]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <div>
+              <label htmlFor="smtp-sender-email" className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">E-mail d&apos;expéditeur</label>
+              <input
+                id="smtp-sender-email"
+                type="email"
+                value={senderEmail}
+                onChange={(e) => setSenderEmail(e.target.value)}
+                placeholder="noreply@votredomaine.com"
+                className="w-full rounded-sm border border-input bg-transparent px-4 py-3 text-sm text-ink placeholder:text-faint outline-none focus:border-[color:var(--accent-hi)]"
+              />
+            </div>
+            <div>
+              <label htmlFor="smtp-sender-name" className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">Nom d&apos;expéditeur</label>
+              <input
+                id="smtp-sender-name"
+                type="text"
+                value={senderName}
+                onChange={(e) => setSenderName(e.target.value)}
+                placeholder="RHD Empire"
+                className="w-full rounded-sm border border-input bg-transparent px-4 py-3 text-sm text-ink placeholder:text-faint outline-none focus:border-[color:var(--accent-hi)]"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-3 border-t border-hairline pt-6">
+          <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-faint">Token d&apos;accès Supabase</p>
+          <p className="text-xs text-faint">
+            À générer sur{' '}
+            <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noreferrer" className="underline hover:text-ink">
+              supabase.com/dashboard/account/tokens
+            </a>{' '}
+            (Personal Access Token). Nécessaire uniquement pour le bouton « Appliquer » ci-dessous — sans lui, les réglages restent enregistrés mais ne sont jamais transmis à Supabase.
+          </p>
+          <div>
+            <label htmlFor="smtp-token" className="mb-2 block text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">
+              Token {settingsQ.data?.supabase_access_token_configured && <span className="normal-case text-faint">(déjà configuré : laisser vide pour le conserver)</span>}
+            </label>
+            <input
+              id="smtp-token"
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder={settingsQ.data?.supabase_access_token_configured ? '••••••••••••••••' : 'sbp_...'}
+              autoComplete="off"
+              className="w-full rounded-sm border border-input bg-transparent px-4 py-3 text-sm text-ink placeholder:text-faint outline-none focus:border-[color:var(--accent-hi)]"
+            />
+          </div>
+        </div>
+
+        {saveM.error && (
+          <p className="text-sm text-[color:var(--danger)]">{saveM.error.message}</p>
+        )}
+
+        <button
+          type="submit"
+          disabled={saveM.isPending}
+          className="inline-flex w-fit items-center gap-2 self-start rounded-sm bg-accent px-6 py-3 text-sm font-medium text-on-accent transition-colors hover:bg-accent-hi disabled:opacity-60"
+        >
+          {saveM.isPending ? '…' : saved ? (<><Check size={16} strokeWidth={2.5} /> Enregistré</>) : 'Enregistrer'}
+        </button>
+
+        <div className="flex flex-col gap-3 border-t border-hairline pt-6">
+          <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-faint">Appliquer à Supabase Auth</p>
+          <p className="text-xs text-faint">
+            Enregistre d&apos;abord les champs ci-dessus, puis appelle réellement l&apos;API Supabase pour brancher ce SMTP sur votre projet.
+          </p>
+          <button
+            type="button"
+            onClick={() => { setApplyResult(null); applyM.mutate(); }}
+            disabled={applyM.isPending}
+            className="inline-flex w-fit items-center gap-2 self-start rounded-sm border border-hairline px-6 py-3 text-sm font-medium text-ink transition-colors hover:border-[color:var(--accent-hi)] disabled:opacity-60"
+          >
+            {applyM.isPending ? 'Application en cours…' : 'Appliquer à Supabase'}
+          </button>
+          {applyResult && (
+            <p className={`text-sm ${applyResult.ok ? 'text-[color:var(--accent)]' : 'text-[color:var(--danger)]'}`}>
+              {applyResult.message}
+            </p>
+          )}
+        </div>
       </form>
     </section>
   );

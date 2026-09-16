@@ -21,6 +21,7 @@ import { adminProductsRouter } from './products';
 import { adminCustomersRouter } from './customers';
 import { adminFlagsRouter } from './flags';
 import { adminPaymentsRouter } from './payments';
+import { adminSmtpRouter } from './smtp';
 import { adminPacksRouter } from './packs';
 import { adminArticlesRouter } from './articles';
 import { adminNewsletterRouter } from './newsletter';
@@ -32,6 +33,7 @@ export const adminRouter = mergeRouters(
   adminCustomersRouter,
   adminFlagsRouter,
   adminPaymentsRouter,
+  adminSmtpRouter,
   adminPacksRouter,
   adminArticlesRouter,
   adminNewsletterRouter,
