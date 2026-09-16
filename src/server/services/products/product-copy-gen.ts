@@ -1,6 +1,12 @@
-import OpenAI from 'openai';
 import { z } from 'zod';
 import { getBrandSettings } from '@/lib/settings/service';
+import {
+  getDeepseekClient,
+  hasDeepseekApiKey,
+  DEEPSEEK_MISSING_KEY_MESSAGE,
+  classifyDeepseekError,
+  extractJsonBraces,
+} from '@/server/services/ai/deepseek-client';
 
 /**
  * Génération de fiche produit par IA — assistant admin pour l'ajout d'une
@@ -13,20 +19,10 @@ import { getBrandSettings } from '@/lib/settings/service';
  * métier (catégorie/texture, construction, longueur, couleur, type de
  * cheveux) et le prompt est réécrit pour cette identité de marque.
  *
- * Pattern DeepSeek repris à l'identique de article-gen.ts / newsletter-gen.ts
- * (client lazy, JSON forcé, parsing robuste anti-troncature).
+ * Client DeepSeek + gestion d'erreur + parsing JSON : boilerplate commun
+ * factorisé dans src/server/services/ai/deepseek-client.ts (repris à
+ * l'identique de article-gen.ts / newsletter-gen.ts / elodie.service.ts).
  */
-
-let _deepseek: OpenAI | null = null;
-function getDeepseek(): OpenAI {
-  if (!_deepseek) {
-    _deepseek = new OpenAI({
-      apiKey: process.env.DEEPSEEK_API_KEY ?? 'missing-key',
-      baseURL: 'https://api.deepseek.com',
-    });
-  }
-  return _deepseek;
-}
 
 export type ProductCopyGenErrorCode =
   | 'MISSING_KEY'
@@ -104,14 +100,14 @@ const CopySchema = z.object({
 export type GeneratedProductCopy = z.infer<typeof CopySchema>;
 
 export async function generateProductCopy(facts: ProductFacts): Promise<GeneratedProductCopy> {
-  if (!process.env.DEEPSEEK_API_KEY) {
-    throw new ProductCopyGenError('MISSING_KEY', 'DEEPSEEK_API_KEY non configurée côté serveur.');
+  if (!hasDeepseekApiKey()) {
+    throw new ProductCopyGenError('MISSING_KEY', DEEPSEEK_MISSING_KEY_MESSAGE);
   }
 
   let raw: string;
   try {
     const brand = await getBrandSettings();
-    const response = await getDeepseek().chat.completions.create({
+    const response = await getDeepseekClient().chat.completions.create({
       model: 'deepseek-chat',
       messages: [
         { role: 'system', content: buildSystemPrompt(brand.name) },
@@ -124,38 +120,22 @@ export async function generateProductCopy(facts: ProductFacts): Promise<Generate
 
     raw = response.choices[0]?.message?.content ?? '';
   } catch (error) {
-    const e = error as { status?: number; code?: string; message?: string };
-    const status = e?.status;
-    const msg = e?.message ?? String(error);
-
-    if (status === 401 || status === 403) {
-      throw new ProductCopyGenError('INVALID_KEY', `Clé DeepSeek invalide ou révoquée (HTTP ${status}).`, status);
-    }
-    if (status === 429) {
-      throw new ProductCopyGenError('RATE_LIMIT', 'Limite de requêtes DeepSeek atteinte. Réessayez dans une minute.', status);
-    }
-    if (e?.code === 'ETIMEDOUT' || /timeout/i.test(msg)) {
-      throw new ProductCopyGenError('TIMEOUT', 'DeepSeek a mis trop de temps à répondre.', status);
-    }
-    if (e?.code === 'ENOTFOUND' || e?.code === 'ECONNREFUSED' || /fetch failed/i.test(msg)) {
-      throw new ProductCopyGenError('NETWORK', "Impossible de joindre l'API DeepSeek.", status);
-    }
-    throw new ProductCopyGenError('PROVIDER_ERROR', `DeepSeek a renvoyé une erreur : ${msg.slice(0, 200)}`, status);
+    const { code, status, message } = classifyDeepseekError(error);
+    throw new ProductCopyGenError(code, message, status);
   }
 
   if (!raw) {
     throw new ProductCopyGenError('PROVIDER_ERROR', 'DeepSeek a renvoyé une réponse vide.');
   }
 
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) {
+  const jsonBlock = extractJsonBraces(raw);
+  if (!jsonBlock) {
     throw new ProductCopyGenError('PARSE_ERROR', 'Réponse DeepSeek non-JSON (aucun objet détecté, possible troncature).');
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw.slice(start, end + 1));
+    parsed = JSON.parse(jsonBlock);
   } catch (err) {
     throw new ProductCopyGenError(
       'PARSE_ERROR',

@@ -1,21 +1,22 @@
-import OpenAI from 'openai';
 import { getBrandSettings } from '@/lib/settings/service';
+import {
+  getDeepseekClient,
+  hasDeepseekApiKey,
+  DEEPSEEK_MISSING_KEY_MESSAGE,
+  classifyDeepseekError,
+} from '@/server/services/ai/deepseek-client';
 
 /**
- * Lazy client : on instancie SEULEMENT au premier appel, pas au load du module.
- * Sinon le SDK OpenAI throw "OPENAI_API_KEY missing" au build Vercel quand
- * DEEPSEEK_API_KEY n'est pas défini (fallback automatique du SDK).
+ * Client DeepSeek : boilerplate commun (instanciation lazy, baseURL,
+ * gestion d'erreur réseau/HTTP) factorisé dans
+ * src/server/services/ai/deepseek-client.ts (repris à l'identique de
+ * article-gen.ts / newsletter-gen.ts / product-copy-gen.ts).
+ *
+ * Rien d'autre n'a été touché ici : le rate-limiting de cet endpoint public
+ * (audit sécurité 2026-09-13) vit dans le router qui appelle ce service, pas
+ * dans ce fichier, et le prompt anti prompt-injection ci-dessous est resté
+ * strictement à l'identique.
  */
-let _deepseek: OpenAI | null = null;
-function getDeepseek(): OpenAI {
-  if (!_deepseek) {
-    _deepseek = new OpenAI({
-      apiKey: process.env.DEEPSEEK_API_KEY ?? 'missing-key',
-      baseURL: 'https://api.deepseek.com',
-    });
-  }
-  return _deepseek;
-}
 
 // Fonction plutôt que const (rebrand, Phase 2) : le nom de marque vient
 // désormais de /admin/reglages (settings.brand_name), lu à chaque appel
@@ -66,13 +67,13 @@ export class ElodieError extends Error {
 export async function getElodieResponse(
   messages: Array<{ role: 'user' | 'assistant'; content: string }>
 ): Promise<{ content: string; tokens_used: number }> {
-  if (!process.env.DEEPSEEK_API_KEY) {
-    throw new ElodieError('MISSING_KEY', 'DEEPSEEK_API_KEY non configurée côté serveur.');
+  if (!hasDeepseekApiKey()) {
+    throw new ElodieError('MISSING_KEY', DEEPSEEK_MISSING_KEY_MESSAGE);
   }
 
   try {
     const brand = await getBrandSettings();
-    const response = await getDeepseek().chat.completions.create({
+    const response = await getDeepseekClient().chat.completions.create({
       model: 'deepseek-chat',
       messages: [
         { role: 'system', content: buildElodieSystemPrompt(brand.name) },
@@ -93,23 +94,7 @@ export async function getElodieResponse(
   } catch (error) {
     console.error('[Élodie] Deepseek API error:', error);
 
-    // SDK OpenAI expose `status` et `code` sur les erreurs API
-    const e = error as { status?: number; code?: string; message?: string };
-    const status = e?.status;
-    const msg = e?.message ?? String(error);
-
-    if (status === 401 || status === 403) {
-      throw new ElodieError('INVALID_KEY', `Clé DeepSeek invalide ou révoquée (HTTP ${status}).`, status);
-    }
-    if (status === 429) {
-      throw new ElodieError('RATE_LIMIT', 'Limite de requêtes DeepSeek atteinte. Réessayez dans une minute.', status);
-    }
-    if (e?.code === 'ETIMEDOUT' || /timeout/i.test(msg)) {
-      throw new ElodieError('TIMEOUT', 'DeepSeek a mis trop de temps à répondre.', status);
-    }
-    if (e?.code === 'ENOTFOUND' || e?.code === 'ECONNREFUSED' || /fetch failed/i.test(msg)) {
-      throw new ElodieError('NETWORK', 'Impossible de joindre l\'API DeepSeek.', status);
-    }
-    throw new ElodieError('PROVIDER_ERROR', `DeepSeek a renvoyé une erreur : ${msg.slice(0, 200)}`, status);
+    const { code, status, message } = classifyDeepseekError(error);
+    throw new ElodieError(code, message, status);
   }
 }

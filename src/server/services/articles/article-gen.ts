@@ -1,14 +1,22 @@
-import OpenAI from 'openai';
 import { z } from 'zod';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { getBrandSettings } from '@/lib/settings/service';
+import {
+  getDeepseekClient,
+  hasDeepseekApiKey,
+  DEEPSEEK_MISSING_KEY_MESSAGE,
+  classifyDeepseekError,
+  extractJsonBraces,
+} from '@/server/services/ai/deepseek-client';
 
 /**
  * Génération d'articles magazine par IA — texte (DeepSeek) + image de
  * couverture (Gemini 2.5 Flash Image).
  *
  * Patterns repris de ce projet :
- * - Client DeepSeek lazy + OpenAI-compat baseURL : src/server/services/elodie/elodie.service.ts
+ * - Client DeepSeek + gestion d'erreur + parsing JSON : boilerplate commun
+ *   factorisé dans src/server/services/ai/deepseek-client.ts (repris à
+ *   l'identique de elodie.service.ts / newsletter-gen.ts / product-copy-gen.ts).
  * - Appel Gemini generateContent + décodage base64 : src/app/api/tryon/route.ts (provider Gemini, ~L184-235)
  *
  * Différences volontaires :
@@ -21,19 +29,6 @@ import { getBrandSettings } from '@/lib/settings/service';
  * - GEMINI_API_KEY absente ou appel en échec → on retourne `null`, JAMAIS une
  *   exception : l'article doit pouvoir être créé en brouillon sans couverture.
  */
-
-// ─── Client DeepSeek (lazy, comme elodie.service.ts) ─────────────────────
-
-let _deepseek: OpenAI | null = null;
-function getDeepseek(): OpenAI {
-  if (!_deepseek) {
-    _deepseek = new OpenAI({
-      apiKey: process.env.DEEPSEEK_API_KEY ?? 'missing-key',
-      baseURL: 'https://api.deepseek.com',
-    });
-  }
-  return _deepseek;
-}
 
 // ─── Erreurs ──────────────────────────────────────────────────────────
 
@@ -108,14 +103,14 @@ export interface GeneratedArticleText {
  * plein milieu de l'objet, d'où le max_tokens généreux ci-dessous.
  */
 export async function generateArticleText(subject: string, tag?: string): Promise<GeneratedArticleText> {
-  if (!process.env.DEEPSEEK_API_KEY) {
-    throw new ArticleGenError('MISSING_KEY', 'DEEPSEEK_API_KEY non configurée côté serveur.');
+  if (!hasDeepseekApiKey()) {
+    throw new ArticleGenError('MISSING_KEY', DEEPSEEK_MISSING_KEY_MESSAGE);
   }
 
   let raw: string;
   try {
     const brand = await getBrandSettings();
-    const response = await getDeepseek().chat.completions.create({
+    const response = await getDeepseekClient().chat.completions.create({
       model: 'deepseek-chat',
       messages: [
         { role: 'system', content: buildArticleSystemPrompt(brand.name) },
@@ -128,38 +123,22 @@ export async function generateArticleText(subject: string, tag?: string): Promis
 
     raw = response.choices[0]?.message?.content ?? '';
   } catch (error) {
-    const e = error as { status?: number; code?: string; message?: string };
-    const status = e?.status;
-    const msg = e?.message ?? String(error);
-
-    if (status === 401 || status === 403) {
-      throw new ArticleGenError('INVALID_KEY', `Clé DeepSeek invalide ou révoquée (HTTP ${status}).`, status);
-    }
-    if (status === 429) {
-      throw new ArticleGenError('RATE_LIMIT', 'Limite de requêtes DeepSeek atteinte. Réessayez dans une minute.', status);
-    }
-    if (e?.code === 'ETIMEDOUT' || /timeout/i.test(msg)) {
-      throw new ArticleGenError('TIMEOUT', 'DeepSeek a mis trop de temps à répondre.', status);
-    }
-    if (e?.code === 'ENOTFOUND' || e?.code === 'ECONNREFUSED' || /fetch failed/i.test(msg)) {
-      throw new ArticleGenError('NETWORK', "Impossible de joindre l'API DeepSeek.", status);
-    }
-    throw new ArticleGenError('PROVIDER_ERROR', `DeepSeek a renvoyé une erreur : ${msg.slice(0, 200)}`, status);
+    const { code, status, message } = classifyDeepseekError(error);
+    throw new ArticleGenError(code, message, status);
   }
 
   if (!raw) {
     throw new ArticleGenError('PROVIDER_ERROR', 'DeepSeek a renvoyé une réponse vide.');
   }
 
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) {
+  const jsonBlock = extractJsonBraces(raw);
+  if (!jsonBlock) {
     throw new ArticleGenError('PARSE_ERROR', "Réponse DeepSeek non-JSON (aucun objet détecté — possible troncature).");
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw.slice(start, end + 1));
+    parsed = JSON.parse(jsonBlock);
   } catch (err) {
     throw new ArticleGenError(
       'PARSE_ERROR',

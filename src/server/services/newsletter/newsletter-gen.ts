@@ -15,17 +15,20 @@
  *   duplication de logique d'envoi en masse (périmètre de fichiers imposé :
  *   pas de nouveau fichier newsletter-send.ts, tout reste ici).
  *
- * Pattern DeepSeek repris de src/server/services/elodie/elodie.service.ts :
- * client OpenAI-compatible instancié en lazy (évite un throw au build
- * Vercel si DEEPSEEK_API_KEY est absente), baseURL DeepSeek, modèle
- * deepseek-chat.
+ * Client DeepSeek : boilerplate commun (instanciation lazy, baseURL,
+ * modèle deepseek-chat) factorisé dans
+ * src/server/services/ai/deepseek-client.ts (repris à l'identique de
+ * elodie.service.ts / article-gen.ts / product-copy-gen.ts). Attention :
+ * ce service N'UTILISE PAS la classification fine d'erreurs du module
+ * partagé (classifyDeepseekError) — il renvoie toujours PROVIDER_ERROR,
+ * comportement préexistant volontairement inchangé ici.
  */
 
-import OpenAI from 'openai';
 import { Resend } from 'resend';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { getBrandSettings } from '@/lib/settings/service';
+import { getDeepseekClient, hasDeepseekApiKey, DEEPSEEK_MISSING_KEY_MESSAGE, extractJsonBraces } from '@/server/services/ai/deepseek-client';
 
 // ────────────────────────────────────────────────────────────────────────
 // Erreurs
@@ -45,21 +48,6 @@ export class NewsletterGenError extends Error {
     this.code = code;
     this.name = 'NewsletterGenError';
   }
-}
-
-// ────────────────────────────────────────────────────────────────────────
-// Client DeepSeek (lazy — même pattern que elodie.service.ts)
-// ────────────────────────────────────────────────────────────────────────
-
-let _deepseek: OpenAI | null = null;
-function getDeepseek(): OpenAI {
-  if (!_deepseek) {
-    _deepseek = new OpenAI({
-      apiKey: process.env.DEEPSEEK_API_KEY ?? 'missing-key',
-      baseURL: 'https://api.deepseek.com',
-    });
-  }
-  return _deepseek;
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -195,8 +183,7 @@ function extractJsonObject(raw: string): unknown {
   // Extraction défensive du bloc {...} avant JSON.parse : même si
   // response_format json_object est demandé, on ne fait jamais confiance
   // aveuglément à un LLM (cf. mémoire "pipeline LLM→JSON robuste").
-  const match = trimmed.match(/\{[\s\S]*\}/);
-  const candidate = match ? match[0] : trimmed;
+  const candidate = extractJsonBraces(trimmed) ?? trimmed;
 
   try {
     return JSON.parse(candidate);
@@ -218,8 +205,8 @@ export interface NewsletterDraft {
 }
 
 export async function generateNewsletterDraft(): Promise<NewsletterDraft> {
-  if (!process.env.DEEPSEEK_API_KEY) {
-    throw new NewsletterGenError('MISSING_KEY', 'DEEPSEEK_API_KEY non configurée côté serveur.');
+  if (!hasDeepseekApiKey()) {
+    throw new NewsletterGenError('MISSING_KEY', DEEPSEEK_MISSING_KEY_MESSAGE);
   }
 
   const supabase = await createServerSupabaseClient(true); // service role : pas de session (CRON) ni RLS à gérer ici
@@ -232,7 +219,7 @@ export async function generateNewsletterDraft(): Promise<NewsletterDraft> {
 
   let completion;
   try {
-    completion = await getDeepseek().chat.completions.create({
+    completion = await getDeepseekClient().chat.completions.create({
       model: 'deepseek-chat',
       messages: [
         { role: 'system', content: buildSystemPrompt(brand.name) },
