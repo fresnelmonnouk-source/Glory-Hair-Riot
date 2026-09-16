@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { sendEmail, renderOrderItemsHTML } from '@/lib/email/send';
 import { awardLoyaltyPoints } from '@/lib/loyalty/award-points';
+import { creditReferralReward } from '@/lib/loyalty/referral';
 import { getBrandSettings } from '@/lib/settings/service';
 
 /* Email "Commande confirmée" + crédit des points fidélité pour un paiement en
@@ -36,6 +37,10 @@ export async function sendOrderConfirmedAfterPayment(admin: SupabaseClient, orde
       orderId: order.id as string,
       totalCents: order.total_cents as number,
     });
+
+    // Parrainage : crédite le parrain si c'est la 1ère commande payée de ce
+    // filleul (no-op idempotent sinon — voir creditReferralReward).
+    await creditReferralReward(admin, order.user_id as string);
   }
 
   if (!toEmail) {

@@ -48,6 +48,8 @@ import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { sendEmail, sendAdminEmail, renderOrderItemsHTML } from '@/lib/email/send';
 import { DiscountValidationError, incrementDiscountCodeUsage, validateDiscountCode } from '@/lib/discounts/validate';
 import { awardLoyaltyPoints, restoreOrderStock } from '@/lib/loyalty/award-points';
+import { creditReferralReward } from '@/lib/loyalty/referral';
+import { hasOrPerk } from '@/lib/loyalty/tiers';
 import { createCheckoutSession } from '@/server/services/payment/stripe.service';
 import { createTransaction } from '@/server/services/payment/fedapay.service';
 import { getBrandSettings, getUsdRate } from '@/lib/settings/service';
@@ -208,6 +210,31 @@ export async function POST(request: Request) {
 
   const { order_id: orderId, subtotal_cents: subtotalCents } = rpcResult as { order_id: string; subtotal_cents: number };
 
+  // 4bis. Profil fidélité Glory Club du client connecté (2026-09-16) — un
+  //       invité (user === null) n'a par définition ni tier ni historique de
+  //       commandes, donc aucun des deux avantages ci-dessous ne s'applique.
+  //       Best-effort volontaire : un échec de lecture ici ne doit jamais
+  //       bloquer un paiement déjà initié par place_order (étape 4) — au
+  //       pire, aucun avantage fidélité n'est appliqué sur cette commande.
+  let loyaltyTier: string | null = null;
+  let isFirstOrder = false;
+  if (user) {
+    const { data: loyaltyProfile } = await admin.from('users').select('tier').eq('id', user.id).single();
+    loyaltyTier = loyaltyProfile?.tier ?? null;
+
+    // "1ère commande" = aucune commande antérieure NON-annulée. On exclut
+    // explicitement `orderId` : place_order (étape 4) vient de créer CETTE
+    // commande (status 'pending') avant qu'on arrive ici — sans ce `.neq`,
+    // elle se compterait elle-même et personne ne serait jamais éligible.
+    const { count: priorOrders } = await admin
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .neq('id', orderId)
+      .neq('status', 'cancelled');
+    isFirstOrder = (priorOrders ?? 0) === 0;
+  }
+
   // 5. RE-valide le code promo côté serveur sur le sous-total AUTORITAIRE
   //    (celui recalculé par place_order, jamais un montant du client).
   let discountResult: Awaited<ReturnType<typeof validateDiscountCode>> | null = null;
@@ -223,9 +250,28 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'DISCOUNT_CHECK_FAILED', userMessage: 'Impossible de vérifier le code promo. Réessayez.' }, { status: 500 });
     }
   }
-  const discountCents = discountResult?.discountCents ?? 0;
-  const shippingCents = SHIPPING_CENTS[body.shipping];
-  const totalCents = subtotalCents + shippingCents - discountCents;
+
+  // Palier Bronze — Glory Club (2026-09-16) : -5% sur la 1ère commande d'un
+  // client connecté. Décision documentée : NON cumulable avec un code promo
+  // — on applique la remise la PLUS AVANTAGEUSE pour le client entre le code
+  // promo et le bonus fidélité, jamais la somme des deux (par prudence : un
+  // code promo -20% + bronze -5% ferait -25%, jamais annoncé/validé en
+  // marge). `computeDiscountCents` (src/lib/discounts/validate.ts) plafonne
+  // déjà promoDiscountCents à subtotalCents ; 5% d'un sous-total positif est
+  // par construction toujours < subtotalCents. Donc discountCents (le max
+  // des deux) reste toujours <= subtotalCents — jamais de remise excédentaire.
+  const promoDiscountCents = discountResult?.discountCents ?? 0;
+  const bronzeDiscountCents = isFirstOrder ? Math.round(subtotalCents * 0.05) : 0;
+  const discountCents = Math.max(promoDiscountCents, bronzeDiscountCents);
+
+  // Palier Or/VIP — Glory Club (2026-09-16) : livraison express offerte.
+  const shippingCents = (body.shipping === 'express' && hasOrPerk(loyaltyTier)) ? 0 : SHIPPING_CENTS[body.shipping];
+
+  // Garde-fou défensif (code de paiement en production) : l'analyse ci-dessus
+  // prouve déjà discountCents <= subtotalCents et shippingCents >= 0, donc ce
+  // Math.max(0, …) ne devrait jamais avoir d'effet — il protège seulement
+  // contre une régression future qui romprait cette invariante.
+  const totalCents = Math.max(0, subtotalCents + shippingCents - discountCents);
   const fullName = `${body.address.prenom} ${body.address.nom}`.trim();
 
   // Montant réellement facturé dans la devise choisie par le client (jamais
@@ -309,6 +355,11 @@ export async function POST(request: Request) {
     let pointsEarned = 0;
     if (user) {
       pointsEarned = await awardLoyaltyPoints(admin, { userId: user.id, orderId, totalCents });
+
+      // Parrainage : cod = payé immédiatement (déjà considéré confiance
+      // immédiate ailleurs dans ce projet) → crédite le parrain si c'est la
+      // 1ère commande payée de ce filleul (no-op idempotent sinon).
+      await creditReferralReward(admin, user.id);
     }
 
     const brand = await getBrandSettings();

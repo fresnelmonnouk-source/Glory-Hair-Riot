@@ -12,9 +12,11 @@
    gagner des points non implémentées (avis/parrainage/anniversaire) sont
    retirées, seules les 2 réelles restent. */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useSession } from '@/hooks/use-session';
+import { useLang } from '@/i18n/client';
 import { trpc } from '@/lib/trpc/client';
+import { REFERRAL_REFERRED_POINTS, REFERRAL_REFERRER_POINTS } from '@/lib/loyalty/referral';
 
 const TIERS = [
   { name: 'Bronze', min: 0, max: 500 },
@@ -26,6 +28,8 @@ const TIERS = [
 const EARN_WAYS = [
   { pts: '+10', label: 'Chaque euro dépensé', note: 'par 1€' },
   { pts: '+50', label: 'Création de compte', note: '+2 essais' },
+  { pts: `+${REFERRAL_REFERRED_POINTS}`, label: 'Inscription via un lien de parrainage', note: 'filleule' },
+  { pts: `+${REFERRAL_REFERRER_POINTS}`, label: '1ère commande de votre filleule', note: 'marraine' },
 ];
 
 export function FideliteRiot() {
@@ -140,7 +144,79 @@ export function FideliteRiot() {
           </Card>
         </div>
       </div>
+
+      {profile && (
+        <div className="mt-6 md:mt-8">
+          <ReferralCard />
+        </div>
+      )}
     </section>
+  );
+}
+
+function ReferralCard() {
+  const lang = useLang();
+  const [copied, setCopied] = useState(false);
+  const statsQ = trpc.loyalty.referralStats.useQuery();
+
+  const link = statsQ.data?.code
+    ? `${process.env.NEXT_PUBLIC_APP_URL ?? ''}/${lang}/inscription?ref=${statsQ.data.code}`
+    : null;
+
+  async function handleCopy() {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Presse-papiers indisponible (permissions navigateur) — pas bloquant,
+      // le lien reste affiché et sélectionnable manuellement.
+    }
+  }
+
+  return (
+    <Card title="Parrainez une amie">
+      {statsQ.isLoading ? (
+        <p className="mt-4 text-sm text-faint">Chargement…</p>
+      ) : !statsQ.data?.code ? (
+        <p className="mt-4 text-sm text-faint">Service indisponible pour le moment.</p>
+      ) : (
+        <>
+          <p className="mt-4 text-sm text-muted">
+            Offrez {REFERRAL_REFERRED_POINTS} points à votre amie dès son inscription. Vous recevez{' '}
+            {REFERRAL_REFERRER_POINTS} points dès sa 1ère commande confirmée.
+          </p>
+
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <input
+              readOnly
+              value={link ?? ''}
+              onFocus={(e) => e.currentTarget.select()}
+              className="flex-1 rounded-sm border border-hairline bg-surface px-3 py-2.5 text-sm text-ink"
+            />
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="shrink-0 rounded-sm bg-accent px-5 py-2.5 text-sm font-medium text-on-accent transition-colors hover:bg-accent-hi"
+            >
+              {copied ? 'Copié !' : 'Copier le lien'}
+            </button>
+          </div>
+
+          <div className="mt-6 flex gap-8 border-t border-hairline pt-4 text-sm">
+            <div>
+              <p className="display text-2xl text-ink">{statsQ.data.referredCount}</p>
+              <p className="text-xs text-faint">filleule{statsQ.data.referredCount > 1 ? 's' : ''}</p>
+            </div>
+            <div>
+              <p className="display text-2xl text-ink">{statsQ.data.pointsEarned.toLocaleString('fr-FR')}</p>
+              <p className="text-xs text-faint">points gagnés grâce au parrainage</p>
+            </div>
+          </div>
+        </>
+      )}
+    </Card>
   );
 }
 

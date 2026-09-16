@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { router, protectedProcedure } from '../init';
+import { REFERRAL_REFERRER_POINTS } from '@/lib/loyalty/referral';
 
 /**
  * Router loyalty — historique RÉEL des points Glory Club.
@@ -26,4 +27,38 @@ export const loyaltyRouter = router({
       if (error) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
       return data ?? [];
     }),
+
+  /* Parrainage — code personnel + compteur de filleuls (migration 025).
+     Lecture RLS-scopée (ctx.supabase = client authentifié comme l'user) :
+     `users_select_own` pour le code, `referrals_referrer_select` pour la
+     liste de filleuls. `pointsEarned` est une ESTIMATION (rewardedCount ×
+     REFERRAL_REFERRER_POINTS au taux ACTUEL) — le détail exact de chaque
+     crédit passé reste consultable ligne par ligne dans pointsLog
+     ci-dessus, qui garde la valeur réellement versée au moment T. */
+  referralStats: protectedProcedure.query(async ({ ctx }) => {
+    const { data: profile, error: profileErr } = await ctx.supabase
+      .from('users')
+      .select('referral_code')
+      .eq('id', ctx.user.id)
+      .maybeSingle();
+
+    if (profileErr) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: profileErr.message });
+
+    const { data: referrals, error: referralsErr } = await ctx.supabase
+      .from('referrals')
+      .select('status')
+      .eq('referrer_id', ctx.user.id);
+
+    if (referralsErr) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: referralsErr.message });
+
+    const rows = referrals ?? [];
+    const rewardedCount = rows.filter((r) => r.status === 'rewarded').length;
+
+    return {
+      code: (profile as { referral_code: string } | null)?.referral_code ?? null,
+      referredCount: rows.length,
+      rewardedCount,
+      pointsEarned: rewardedCount * REFERRAL_REFERRER_POINTS,
+    };
+  }),
 });

@@ -3,17 +3,35 @@
 /* Port structurel 1:1 de sandy-stylish/.../auth/inscription (AuthShell +
    AuthTabs + SignupForm). Champs conservés à l'identique (GHR n'a pas de
    confirmation de mot de passe, contrairement à Sandy — pas ajoutée pour
-   rester visuel-only). Logique signUp inchangée. */
+   rester visuel-only). Logique signUp inchangée.
 
-import { useState, type FormEvent } from 'react';
+   Parrainage (migration 025) : ?ref=CODE est lu ici puis transmis dans
+   options.data.referral_code du signUp — c'est le trigger handle_new_user
+   (SECURITY DEFINER, côté DB) qui résout le code et crédite le filleul,
+   jamais ce composant. Un code absent/invalide ne bloque jamais
+   l'inscription (fail-safe côté DB). useSearchParams impose un Suspense
+   boundary, même pattern que /connexion. */
+
+import { Suspense, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { AUTH_INPUT, AuthLabel, AuthShell, FormError, IconBadge } from '@/components/auth/ui';
 import { useLang, getDictionaryClient } from '@/i18n/client';
 import { trpc } from '@/lib/trpc/client';
 
 export default function InscriptionPage() {
+  return (
+    <Suspense fallback={null}>
+      <InscriptionContent />
+    </Suspense>
+  );
+}
+
+function InscriptionContent() {
   const lang = useLang();
+  const searchParams = useSearchParams();
+  const referralCode = searchParams?.get('ref') ?? null;
   const dict = getDictionaryClient(lang);
   // Nom de marque admin-éditable (rebrand, Phase 2) — même repli que
   // NavRiot/FooterRiot tant que /admin/reglages n'a rien configuré.
@@ -44,7 +62,7 @@ export default function InscriptionPage() {
         email,
         password,
         options: {
-          data: { full_name: prenom, newsletter },
+          data: { full_name: prenom, newsletter, referral_code: referralCode },
           emailRedirectTo: `${process.env.NEXT_PUBLIC_APP_URL ?? ''}/${lang}/compte`,
         },
       });

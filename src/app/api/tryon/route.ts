@@ -18,6 +18,7 @@ import { WIG_BY_ID, type Wig } from '@/lib/wigs-data';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { checkLimit, getRequestIp, formatResetDuration } from '@/lib/rate-limit';
 import { verifyFaceIdentity } from '@/server/services/tryon/face-verify.service';
+import { hasArgentPerk } from '@/lib/loyalty/tiers';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -373,12 +374,22 @@ export async function POST(request: Request) {
       .single();
     quotaRow = data;
 
-    if (quotaRow && quotaRow.used_count >= quotaRow.granted) {
+    // Palier Argent+ Glory Club (migration 024) : +1 essai en plus du quota
+    // de base, dérivé du tier réel à la volée — jamais stocké en dur ici,
+    // pour rester juste si le tier change entre deux essais. Même logique
+    // que le RPC consume_tryon_quota (qui fait foi pour l'écriture après
+    // génération) ; cette lecture ne sert qu'à refuser TÔT, avant d'appeler
+    // un provider IA payant, plutôt que de laisser le RPC le faire après coup.
+    const { data: loyaltyProfile } = await supabase.from('users').select('tier').eq('id', user.id).single();
+    const bonus = hasArgentPerk(loyaltyProfile?.tier) ? 1 : 0;
+    const effectiveGranted = (quotaRow?.granted ?? 0) + bonus;
+
+    if (quotaRow && quotaRow.used_count >= effectiveGranted) {
       return NextResponse.json(
         {
           error: 'QUOTA_EXCEEDED',
-          userMessage: `Vous avez utilisé vos ${quotaRow.granted} essais Premium offerts. Rechargez avec vos points Glory Club (100 pts = 1 essai) ou achetez un essai à 4,99€.`,
-          quota: { used: quotaRow.used_count, granted: quotaRow.granted },
+          userMessage: `Vous avez utilisé vos ${effectiveGranted} essais Premium offerts. Rechargez avec vos points Glory Club (100 pts = 1 essai) ou achetez un essai à 4,99€.`,
+          quota: { used: quotaRow.used_count, granted: effectiveGranted },
         },
         { status: 402 }, // Payment Required
       );

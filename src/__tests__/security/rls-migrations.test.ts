@@ -156,3 +156,41 @@ describe('Migration 021 — idempotence de place_order', () => {
     expect(sql).toMatch(/DROP\s+FUNCTION\s+IF\s+EXISTS\s+public\.place_order\(JSONB,\s*UUID,\s*TEXT,\s*TEXT\)\s*;/i);
   });
 });
+
+describe('Migration 025 — programme de parrainage', () => {
+  const sql = readMigration('025_referral_program.sql');
+
+  it('étend le garde-fou anti-escalade (018) à referred_by et referral_code (2e chemin de fraude sinon ouvert via users_update_own)', () => {
+    expect(sql).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.guard_users_self_role_escalation[\s\S]*?SECURITY\s+DEFINER/i);
+    expect(sql).toMatch(/NEW\.referred_by\s+IS\s+DISTINCT\s+FROM\s+OLD\.referred_by/);
+    expect(sql).toMatch(/NEW\.referral_code\s+IS\s+DISTINCT\s+FROM\s+OLD\.referral_code/);
+  });
+
+  it('credit_referral_reward est SECURITY DEFINER, révoqué pour anon/authenticated, réservé à service_role', () => {
+    expect(sql).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.credit_referral_reward[\s\S]*?SECURITY\s+DEFINER/i);
+    expect(sql).toMatch(/REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.credit_referral_reward\(uuid\)\s+FROM\s+PUBLIC,\s*anon,\s*authenticated/i);
+    expect(sql).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.credit_referral_reward\(uuid\)\s+TO\s+service_role/i);
+  });
+
+  it('credit_referral_reward fait la transition pending → rewarded dans un UPDATE conditionnel unique (idempotent contre un webhook rejoué)', () => {
+    expect(sql).toMatch(/UPDATE\s+public\.referrals[\s\S]*?SET\s+status\s*=\s*'rewarded'[\s\S]*?WHERE\s+referred_id\s*=\s*p_referred_id\s+AND\s+status\s*=\s*'pending'/i);
+    expect(sql).toMatch(/IF\s+v_referrer_id\s+IS\s+NULL\s+THEN\s+RETURN\s+false/i);
+  });
+
+  it('referrals : un filleul ne peut être parrainé qu\'une fois (referred_id UNIQUE) et l\'auto-parrainage est bloqué par contrainte', () => {
+    expect(sql).toMatch(/referred_id\s+UUID\s+NOT\s+NULL\s+UNIQUE\s+REFERENCES\s+public\.users\(id\)/i);
+    expect(sql).toMatch(/CONSTRAINT\s+referrals_no_self_referral\s+CHECK\s*\(referrer_id\s*<>\s*referred_id\)/i);
+  });
+
+  it('referrals : RLS activée, lecture limitée à ses propres filleuls (referrer_id = auth.uid()), aucune policy d\'écriture pour anon/authenticated', () => {
+    expect(sql).toMatch(/ALTER\s+TABLE\s+public\.referrals\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/i);
+    expect(sql).toMatch(/CREATE\s+POLICY\s+"referrals_referrer_select"\s+ON\s+public\.referrals\s+FOR\s+SELECT\s+USING\s*\(auth\.uid\(\)\s*=\s*referrer_id\)/i);
+    expect(sql).not.toMatch(/CREATE\s+POLICY[\s\S]*?ON\s+public\.referrals\s+FOR\s+(INSERT|UPDATE|DELETE)/i);
+  });
+
+  it('handle_new_user résout le code de parrainage côté serveur (SECURITY DEFINER) et ne bloque jamais l\'inscription si le code est absent/invalide', () => {
+    expect(sql).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.handle_new_user[\s\S]*?SECURITY\s+DEFINER/i);
+    expect(sql).toMatch(/v_ref_input\s*:=\s*NULLIF\(upper\(trim\(NEW\.raw_user_meta_data->>'referral_code'\)\),\s*''\)/i);
+    expect(sql).toMatch(/IF\s+v_referrer_id\s*=\s*NEW\.id\s+THEN\s+v_referrer_id\s*:=\s*NULL/i);
+  });
+});

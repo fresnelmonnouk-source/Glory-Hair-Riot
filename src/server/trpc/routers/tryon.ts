@@ -23,6 +23,7 @@
 import { router, protectedProcedure } from '../init';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { hasArgentPerk } from '@/lib/loyalty/tiers';
 
 export const tryonRouter = router({
   /**
@@ -32,11 +33,20 @@ export const tryonRouter = router({
    * `quotaRow?.granted ?? 5` dans /api/tryon/route.ts.
    */
   quota: protectedProcedure.query(async ({ ctx }) => {
-    const { data, error } = await ctx.supabase
-      .from('tryon_quotas')
-      .select('used_count, granted')
-      .eq('user_id', ctx.user.id)
-      .single();
+    const [{ data, error }, { data: loyaltyProfile }] = await Promise.all([
+      ctx.supabase
+        .from('tryon_quotas')
+        .select('used_count, granted')
+        .eq('user_id', ctx.user.id)
+        .single(),
+      // Palier Argent+ Glory Club (migration 024) : +1 essai affiché ici en
+      // plus du quota de base — dérivé du tier réel à la volée (jamais
+      // stocké en dur), même logique que consume_tryon_quota et le
+      // pre-check de /api/tryon. Best-effort : une erreur ici (rare, lecture
+      // seule sur sa propre ligne) ne doit jamais faire échouer l'affichage
+      // du quota — juste ne pas montrer le bonus.
+      ctx.supabase.from('users').select('tier').eq('id', ctx.user.id).single(),
+    ]);
 
     // PGRST116 = aucune ligne (utilisateur sans essai encore) — pas une erreur,
     // c'est l'état par défaut avant le premier essai.
@@ -44,9 +54,10 @@ export const tryonRouter = router({
       throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.message });
     }
 
+    const bonus = hasArgentPerk(loyaltyProfile?.tier) ? 1 : 0;
     return {
       used: data?.used_count ?? 0,
-      granted: data?.granted ?? 5,
+      granted: (data?.granted ?? 5) + bonus,
     };
   }),
 

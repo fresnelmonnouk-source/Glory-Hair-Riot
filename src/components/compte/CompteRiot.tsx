@@ -9,7 +9,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { CheckCircle } from 'lucide-react';
+import { CheckCircle, Download } from 'lucide-react';
 import { WIG_BY_ID } from '@/lib/wigs-data';
 import { useSession } from '@/hooks/use-session';
 import { trpc } from '@/lib/trpc/client';
@@ -112,7 +112,7 @@ export function CompteRiot({ lang, dict }: { lang: Locale; dict: Dictionary }) {
         {activeTab === 'commandes' && <OrdersPanel lang={lang} dict={dict} />}
         {activeTab === 'essayages' && <EssaisPanel lang={lang} dict={dict} />}
         {activeTab === 'souhaits' && <WishlistPanel lang={lang} dict={dict} />}
-        {activeTab === 'fidelite' && <FidelitePanel points={profile?.points ?? 0} />}
+        {activeTab === 'fidelite' && <FidelitePanel lang={lang} points={profile?.points ?? 0} />}
         {activeTab === 'adresses' && <ComingSoon title="Adresses" body="La gestion des adresses de livraison arrive bientôt." />}
         {activeTab === 'paiement' && <ComingSoon title="Moyens de paiement" body="La gestion des moyens de paiement arrive bientôt." />}
         {activeTab === 'preferences' && <ProfilePanel lang={lang} dict={dict} email={user?.email} fullName={profile?.full_name} newsletter={profile?.newsletter} tier={profile?.tier} />}
@@ -189,6 +189,12 @@ function OrdersPanel({ lang, dict }: { lang: Locale; dict: Dictionary }) {
               </div>
               <span className="rounded-full border border-line px-3 py-1 text-xs text-muted">{STATUS_LABEL[o.status] ?? o.status}</span>
               <span className="text-accent tabular-nums">{(o.total_cents / 100).toFixed(0)}€</span>
+              <a
+                href={`/api/invoice/${o.id}`}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-line px-3 py-1.5 text-xs text-ink transition-colors hover:border-[color:var(--border-accent)] hover:text-accent"
+              >
+                <Download size={13} /> Facture
+              </a>
             </div>
           </li>
         );
@@ -258,7 +264,7 @@ function WishlistPanel({ lang, dict }: { lang: Locale; dict: Dictionary }) {
   );
 }
 
-function FidelitePanel({ points }: { points: number }) {
+function FidelitePanel({ lang, points }: { lang: Locale; points: number }) {
   const PALIERS = [
     { name: 'Bronze', min: 0, max: 500, reward: '−5% sur 1ère commande' },
     { name: 'Argent', min: 500, max: 1500, reward: '+1 essai Premium par mois' },
@@ -294,6 +300,8 @@ function FidelitePanel({ points }: { points: number }) {
           {[
             { pts: '+10', label: 'Par euro dépensé' },
             { pts: '+50', label: 'Création de compte' },
+            { pts: '+100', label: 'Inscription d\'une amie via votre lien' },
+            { pts: '+150', label: '1ère commande de votre filleule' },
           ].map((g) => (
             <li key={g.label} className="flex items-center gap-3">
               <span className="w-12 shrink-0 text-accent tabular-nums">{g.pts}</span>
@@ -301,6 +309,12 @@ function FidelitePanel({ points }: { points: number }) {
             </li>
           ))}
         </ul>
+        <Link
+          href={`/${lang}/fidelite`}
+          className="mt-4 inline-block text-sm text-accent underline underline-offset-4 hover:text-accent-hi"
+        >
+          Voir mon lien de parrainage →
+        </Link>
       </div>
     </div>
   );
