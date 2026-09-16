@@ -9,6 +9,7 @@
 
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { Download } from 'lucide-react';
 import { trpc } from '@/lib/trpc/client';
 import { OrderStatusPill } from '@/components/admin/ui';
 
@@ -128,6 +129,12 @@ export default function AdminCommandeDetailPage() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <a
+            href={`/api/invoice/${o.id}`}
+            className="inline-flex items-center gap-1.5 rounded-sm border border-line px-4 py-2 text-sm text-ink transition-colors hover:border-[color:var(--border-accent)] hover:text-accent"
+          >
+            <Download size={14} /> Facture
+          </a>
           <OrderStatusPill status={o.status} />
           <select
             value={o.status}

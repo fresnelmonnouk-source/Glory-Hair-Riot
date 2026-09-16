@@ -61,3 +61,18 @@ export function formatMoney(amountEurCents: number, currency: Currency, usdRate:
   const amountUsd = amountEur * usdRate;
   return `${amountUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
 }
+
+/** Formatte un montant DÉJÀ dans l'unité mineure de `currency` (orders.charged_amount —
+    centimes pour EUR/USD, francs entiers pour XOF, cf. migration 023) — contrairement à
+    formatMoney() ci-dessus qui part de centimes d'euro et convertit. Aucun taux ici : le
+    montant a déjà été converti au moment du checkout (src/app/api/checkout/route.ts),
+    jamais recalculé après coup (le taux USD/XOF a pu bouger depuis). Utilisé par la
+    facture PDF pour afficher le montant réellement réglé. */
+export function formatChargedAmount(amount: number, currency: Currency): string {
+  if (currency === 'XOF') {
+    return `${amount.toLocaleString('fr-FR')} FCFA`;
+  }
+  const locale = currency === 'USD' ? 'en-US' : 'fr-FR';
+  const symbol = currency === 'USD' ? '$' : '€';
+  return `${(amount / 100).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${symbol}`;
+}
