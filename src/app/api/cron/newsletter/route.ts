@@ -49,6 +49,18 @@ export async function GET(request: NextRequest) {
   // feature_flags et newsletter_subscribers.
   const supabase = await createServerSupabaseClient(true);
 
+  // 1 bis. Aucun abonné actif : inutile de payer un appel DeepSeek (et de
+  // créer un brouillon) chaque lundi pour une liste vide. Si le comptage
+  // échoue, on garde le comportement d'avant (génération).
+  const { count: activeSubscribers, error: countError } = await supabase
+    .from('newsletter_subscribers')
+    .select('email', { count: 'exact', head: true })
+    .is('unsubscribed_at', null);
+  if (!countError && (activeSubscribers ?? 0) === 0) {
+    console.log('[cron/newsletter] aucun abonné actif — génération ignorée.');
+    return NextResponse.json({ ok: true, skipped: 'NO_ACTIVE_SUBSCRIBERS' });
+  }
+
   // 2. Génération du brouillon
   let draft;
   try {

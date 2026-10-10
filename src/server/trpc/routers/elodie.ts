@@ -2,7 +2,15 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { router, protectedProcedure, publicProcedure } from '../init';
 import { getElodieResponse, ElodieError } from '@/server/services/elodie/elodie.service';
-import { checkLimit, getRequestIp } from '@/lib/rate-limit';
+import { getRequestIp } from '@/lib/rate-limit';
+import { consumeRateLimit } from '@/lib/rate-limit-persistent';
+
+/** Longueur max d'un message client (le prompt système + 600 caractères restent très en deçà de 1 000 tokens). */
+const ELODIE_MAX_MESSAGE_CHARS = 600;
+/** Plafond GLOBAL de messages/jour du Conseiller public, toutes IP confondues (borne la facture DeepSeek). */
+const ELODIE_CHAT_DAILY_CAP = Math.max(1, Number(process.env.ELODIE_CHAT_DAILY_CAP) || 400);
+/** Historique renvoyé au modèle pour le chat connecté : sans borne, chaque message re-facture toute la conversation. */
+const ELODIE_HISTORY_MAX_MESSAGES = 12;
 
 function toTrpcError(err: unknown): never {
   if (err instanceof ElodieError) {
@@ -78,7 +86,7 @@ export const elodieRouter = router({
     .input(
       z.object({
         conversationId: z.string().uuid(),
-        content: z.string().min(1).max(2000),
+        content: z.string().min(1).max(ELODIE_MAX_MESSAGE_CHARS),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -87,6 +95,16 @@ export const elodieRouter = router({
 
       if (!userId) {
         throw new Error('Authentification requise');
+      }
+
+      // Même risque de facture DeepSeek que le chat public : un compte (gratuit
+      // à créer) ne doit pas pouvoir enchaîner les appels sans limite.
+      const userLimit = await consumeRateLimit(`elodie-send:${userId}`, 30, 3600_000);
+      if (!userLimit.allowed) {
+        throw new TRPCError({
+          code: 'TOO_MANY_REQUESTS',
+          message: 'Trop de messages envoyés. Réessayez dans un instant.',
+        });
       }
 
       // Save user message
@@ -119,7 +137,7 @@ export const elodieRouter = router({
       if (messagesError) throw new Error(messagesError.message);
 
       // Get AI response from Deepseek v4
-      const conversationMessages = (messages || []).map((m: { role: string; content: string }) => ({
+      const conversationMessages = (messages || []).slice(-ELODIE_HISTORY_MAX_MESSAGES).map((m: { role: string; content: string }) => ({
         role: m.role as 'user' | 'assistant',
         content: m.content,
       }));
@@ -186,14 +204,24 @@ export const elodieRouter = router({
   // un conseil produit n'a pas besoin d'être plus permissif qu'un
   // formulaire d'inscription.
   chat: publicProcedure
-    .input(z.object({ message: z.string().min(1).max(2000) }))
+    .input(z.object({ message: z.string().min(1).max(ELODIE_MAX_MESSAGE_CHARS) }))
     .mutation(async ({ ctx, input }) => {
       const ip = ctx.req ? getRequestIp(ctx.req) : 'unknown';
-      const limit = checkLimit(`elodie-chat:${ip}`, 10, 3600_000);
+      // Limites en base (partagées entre instances serverless, migration 026) :
+      // le compteur en mémoire seul ne bornait rien (audit facture DeepSeek 2026-10-10).
+      const limit = await consumeRateLimit(`elodie-chat:${ip}`, 10, 3600_000);
       if (!limit.allowed) {
         throw new TRPCError({
           code: 'TOO_MANY_REQUESTS',
           message: 'Trop de messages envoyés. Réessayez dans un instant.',
+        });
+      }
+      // Plafond global journalier : coupe net une attaque distribuée (IP tournantes).
+      const globalLimit = await consumeRateLimit('elodie-chat:global', ELODIE_CHAT_DAILY_CAP, 86_400_000);
+      if (!globalLimit.allowed) {
+        throw new TRPCError({
+          code: 'TOO_MANY_REQUESTS',
+          message: 'Élodie est très sollicitée en ce moment. Réessayez plus tard ou écrivez-nous via la page contact.',
         });
       }
 

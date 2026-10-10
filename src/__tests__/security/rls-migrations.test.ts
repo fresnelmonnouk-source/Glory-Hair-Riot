@@ -194,3 +194,24 @@ describe('Migration 025 — programme de parrainage', () => {
     expect(sql).toMatch(/IF\s+v_referrer_id\s*=\s*NEW\.id\s+THEN\s+v_referrer_id\s*:=\s*NULL/i);
   });
 });
+
+describe('Migration 026 — rate-limit persistant (api_rate_limits + consume_rate_limit)', () => {
+  const sql = readMigration('026_api_rate_limits.sql');
+
+  it('la table est fermée à anon/authenticated : RLS activée, aucune policy, privilèges révoqués', () => {
+    expect(sql).toMatch(/ALTER\s+TABLE\s+public\.api_rate_limits\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/i);
+    expect(sql).toMatch(/REVOKE\s+ALL\s+ON\s+TABLE\s+public\.api_rate_limits\s+FROM\s+PUBLIC,\s*anon,\s*authenticated/i);
+    expect(sql).not.toMatch(/CREATE\s+POLICY/i);
+  });
+
+  it('consume_rate_limit est SECURITY DEFINER (search_path figé), révoquée pour anon/authenticated et réservée à service_role', () => {
+    expect(sql).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.consume_rate_limit[\s\S]*?SECURITY\s+DEFINER[\s\S]*?SET\s+search_path\s*=\s*public/i);
+    expect(sql).toMatch(/REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.consume_rate_limit\(TEXT,\s*INTEGER,\s*INTEGER\)\s+FROM\s+PUBLIC,\s*anon,\s*authenticated/i);
+    expect(sql).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.consume_rate_limit\(TEXT,\s*INTEGER,\s*INTEGER\)\s+TO\s+service_role/i);
+  });
+
+  it('le compteur est atomique (INSERT ... ON CONFLICT DO UPDATE, pas de lire-puis-écrire) et plafonné à p_max + 1', () => {
+    expect(sql).toMatch(/INSERT\s+INTO\s+public\.api_rate_limits[\s\S]*?ON\s+CONFLICT\s*\(key\)\s*DO\s+UPDATE/i);
+    expect(sql).toMatch(/LEAST\(r\.hits\s*\+\s*1,\s*p_max\s*\+\s*1\)/i);
+  });
+});
